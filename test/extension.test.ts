@@ -97,7 +97,7 @@ describe("omp extension integration", () => {
       options: unknown,
       theme: unknown,
     ) => { render: (width: number) => string[] };
-    const rendered = renderer(
+    const rows = renderer(
       {
         customType: "kiro-steering",
         content: "Review body FULL",
@@ -106,12 +106,15 @@ describe("omp extension integration", () => {
       },
       { expanded: false },
       { fg: (_color: string, text: string) => text, bold: (text: string) => text },
-    )
-      .render(120)
-      .join("\n");
+    );
+    const rendered = rows.render(120).join("\n");
     expect(rendered).toContain(".kiro/steering/review.md");
     expect(rendered).toContain("src/Button.tsx");
     expect(rendered).not.toContain("Review body FULL");
+    // omp cuts rows wider than the width it passes, so narrow rows must wrap instead
+    const narrow = rows.render(16);
+    expect(narrow.every((row) => Bun.stringWidth(row) <= 16)).toBe(true);
+    expect(narrow.join("")).toContain(".kiro/steering/review.md");
 
     const ctx = {
       cwd: workspace,

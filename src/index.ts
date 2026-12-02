@@ -1,6 +1,11 @@
 import { homedir } from "node:os";
-import type { CustomMessage, ExtensionAPI, ExtensionContext, Theme } from "@oh-my-pi/pi-coding-agent";
-import { Text } from "@oh-my-pi/pi-coding-agent";
+import type {
+  CustomMessage,
+  ExtensionAPI,
+  ExtensionContext,
+  ExtensionRows,
+  ExtensionTheme,
+} from "@oh-my-pi/pi-coding-agent";
 import {
   namedSteeringByName,
   renderActivatedRules,
@@ -196,9 +201,11 @@ async function injectNamedSteeringReferences(runtime: SteeringRuntime, text: str
   );
 }
 
-function renderSteeringMessage(message: CustomMessage<SteeringMessageDetails>, theme: Theme): Text {
+function renderSteeringMessage(message: CustomMessage<SteeringMessageDetails>, theme: ExtensionTheme): ExtensionRows {
   const files = message.details?.steeringFiles ?? [];
   const label = files.length > 0 ? files.join(", ") : "steering";
   const target = message.details?.targetPath ? ` for ${message.details.targetPath}` : "";
-  return new Text(theme.fg("customMessageLabel", theme.bold(`kiro-steering ${label}${target}`)), 0, 0);
+  const text = theme.fg("customMessageLabel", theme.bold(`kiro-steering ${label}${target}`));
+  // omp cuts rows wider than `width`; wrap so long file lists stay readable.
+  return { render: (width) => Bun.wrapAnsi(text, width, { hard: true }).split("\n") };
 }
