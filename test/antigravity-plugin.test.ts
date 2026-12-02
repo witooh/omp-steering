@@ -48,8 +48,16 @@ describe("Antigravity plugin package", () => {
     };
     const named = hooks["omp-steering"];
     expect(named.PreInvocation[0]?.command).toBe("bash hooks/agy-run.sh PreInvocation");
-    expect(named.PreToolUse[0]?.matcher).toBe(
-      "view_file|write_to_file|replace_file_content|multi_replace_file_content",
+    expect(named.PreToolUse[0]?.matcher.split("|")).toEqual(
+      expect.arrayContaining([
+        "view_file",
+        "write_to_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "read_file",
+        "edit_file",
+        "write_file",
+      ]),
     );
     expect(named.PreToolUse[0]?.hooks[0]?.command).toBe("bash hooks/agy-run.sh PreToolUse");
     const commands = [named.PreInvocation[0]?.command ?? "", named.PreToolUse[0]?.hooks[0]?.command ?? ""];
@@ -150,6 +158,24 @@ describe("Antigravity hook events", () => {
       expect(result?.decision).toBe("deny");
       expect(result?.reason).toContain("React body");
       expect(result?.reason).toContain(`Retry this ${toolName} on the next turn.`);
+    }
+  });
+
+  it("denies the first matching agy 1.5.22 read_file, edit_file, or write_file and allows the retry", async () => {
+    const { home, workspace, pluginData } = await fixtureWorkspace();
+    for (const toolName of ["read_file", "edit_file", "write_file"]) {
+      const event = {
+        hookEventName: "PreToolUse",
+        cwd: workspace,
+        workspacePaths: [workspace],
+        conversationId: `agy-${toolName}`,
+        toolCall: { id: `${toolName}-1`, name: toolName, args: { Path: join(workspace, "src/Button.tsx") } },
+      };
+      const first = await handleGrokHook(event, { homeDir: home, pluginData });
+      expect(first?.decision).toBe("deny");
+      expect(first?.reason).toContain("React body");
+      expect(first?.reason).toContain(`Retry this ${toolName} on the next turn.`);
+      expect(await handleGrokHook(event, { homeDir: home, pluginData })).toBeUndefined();
     }
   });
 

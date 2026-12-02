@@ -161,6 +161,8 @@ Claude Code delivers `SessionStart` and `UserPromptSubmit` `additionalContext`. 
 
 The repo root is an Antigravity plugin (`plugin.json`, `hooks.json`, `skills/steering`). `agy` reads `hooks.json` at the plugin root, not `hooks/hooks.json`. bun must be on PATH so the hooks can run. Hook commands are relative `bash` paths: agy does not expand `${...}`.
 
+If bun is not on PATH, `hooks/run.sh` also tries `~/.bun/bin/bun`, `/opt/homebrew/bin/bun`, and `/usr/local/bin/bun`. Without bun, `PreInvocation` injects only `omp-steering: bun is required on PATH to load Kiro steering files.` and `PreToolUse` allows the call.
+
 ```bash
 agy plugin install https://github.com/witooh/omp-steering
 ```
@@ -173,11 +175,24 @@ agy plugin install .
 
 That stages the repo under `~/.gemini/config/plugins/omp-steering`. The CLI and the IDE load plugins from that directory. Start a new session after installing.
 
+Check the plugin files and the install:
+
+```bash
+agy plugin validate .
+agy plugin list
+```
+
+`validate` also accepts the GitHub URL. On agy 1.5.22 it passes with two warnings, both expected: `hooks/hooks.json`, the Grok and Claude Code hook file, is never loaded, and the `plugin.json` `hooks` field that points to it is ignored. `list` shows `omp-steering (enabled, …)` with `1 skill, 1 hook`.
+
 ```bash
 agy plugin uninstall omp-steering
 ```
 
-There is no `SessionStart` or `UserPromptSubmit` event. `PreInvocation` injects always bodies and the steering index as an `ephemeralMessage` before each model call. The first matching `view_file`, `write_to_file`, `replace_file_content`, or `multi_replace_file_content` is denied once so the `fileMatch` body arrives in `reason`; the retry is allowed. `#name` expands from the latest `USER_INPUT` already written to `transcriptPath`. If that line is not there yet, use `/steering <name>`. Injected text is capped at 10,000 characters. The workspace root is the first `workspacePaths` entry.
+There is no `SessionStart` or `UserPromptSubmit` event. `PreInvocation` injects always bodies and the steering index as an `ephemeralMessage` before each model call. The first matching `view_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `read_file`, `edit_file`, or `write_file` is denied once so the `fileMatch` body arrives in `reason`; the retry is allowed. `#name` expands from the latest `USER_INPUT` already written to `transcriptPath`. If that line is not there yet, use `/steering <name>`. Injected text is capped at 10,000 characters. The workspace root is the first `workspacePaths` entry.
+
+Deny-once state is stored per session in `~/.gemini/antigravity-cli/plugin-data/omp-steering/sessions/`.
+
+On agy 1.5.22 (CLI), install, `PreInvocation` injection, `#name` expansion, and the `fileMatch` deny were checked and work. In those runs the agent's file tool calls were `read_file`, `edit_file`, and `write_file`, each with the target in `Path`. The first matching call of each tool was denied once with the rule body in `reason`, and the retry succeeded. The IDE on that version was not checked.
 
 ## Examples
 
@@ -221,11 +236,12 @@ retry after the steering instructions have been delivered. On Claude Code the
 same deny applies only if `Edit`, `Write`, or `NotebookEdit` is the first
 matching call. A prior matching `Read` already delivered the body, so the
 later mutation is not denied by this plugin. On Antigravity the first matching
-`view_file`, `write_to_file`, `replace_file_content`, or
-`multi_replace_file_content` is denied once and the body is placed in `reason`.
+`view_file`, `write_to_file`, `replace_file_content`,
+`multi_replace_file_content`, `read_file`, `edit_file`, or `write_file` is denied
+once and the body is placed in `reason`.
 Targets are read from `path` / `paths` (omp), `target_file` / `file_path` /
 `target_directory` (Grok), `file_path` / `notebook_path` (Claude Code),
-`AbsolutePath` / `TargetFile` (Antigravity), from `[path#TAG]` section headers of a hashline
+`AbsolutePath` / `TargetFile` / `Path` (Antigravity), from `[path#TAG]` section headers of a hashline
 `edit` patch, and from `*** Update File:` envelopes in apply_patch mode.
 
 A pattern without a `/` also matches by basename, so `"*.tsx"` covers
@@ -297,7 +313,7 @@ The path must remain inside the workspace. Each referenced file is limited to
 - Steering files with invalid frontmatter are skipped with a warning rather than
   loaded under the wrong inclusion mode.
 - Cursor's hook injects every steering markdown file at `sessionStart` and ignores inclusion modes. `sessionStart` does not run in cloud agents, so a Cloud Agent only has the `/steering` skill from `install-cursor-cloud.sh`.
-- Antigravity hooks require bun on PATH. The hook contract was checked against agy 1.2.12 (`plugin validate` and `plugin install` also succeed on 1.0.8, but that build's runtime dispatch was not checked). There is no session-start event, so always steering is re-injected as a transient `ephemeralMessage` on each `PreInvocation`. `fileMatch` cannot be attached to a successful `view_file`; the first matching file tool is denied once. Multi-root workspaces use `workspacePaths[0]`.
+- Antigravity hooks require bun on PATH. The hook contract was checked against agy 1.2.12 and the 1.5.22 CLI (`plugin validate` and `plugin install` also succeed on 1.0.8, but that build's runtime dispatch was not checked). There is no session-start event, so always steering is re-injected as a transient `ephemeralMessage` on each `PreInvocation`. `fileMatch` cannot be attached to a successful `view_file`; the first matching file tool is denied once. Multi-root workspaces use `workspacePaths[0]`.
 
 ## Development
 
