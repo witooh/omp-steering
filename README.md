@@ -155,7 +155,15 @@ claude plugin install omp-steering@omp-steering
 
 `/steering` (or `/omp-steering:steering` on a name collision) lists or loads a manual/auto file. `#name` in a prompt is handled by the `UserPromptSubmit` hook.
 
-Claude Code delivers `SessionStart` and `UserPromptSubmit` `additionalContext`. A matching `Read` delivers the `fileMatch` body through `PreToolUse` `additionalContext`. `Edit`, `Write`, and `NotebookEdit` do not reach that hook until the file has been read, so that read is the usual activation. A mutation is denied once only when it is the first matching call. `additionalContext` and deny reasons are capped at 10,000 characters. The first `UserPromptSubmit` repeats the session index. A cloud session does not load plugins installed only on your machine.
+Claude Code delivers `SessionStart` and `UserPromptSubmit` `additionalContext`. A matching `Read` delivers the `fileMatch` body through `PreToolUse` `additionalContext`. `Edit`, `Write`, and `NotebookEdit` do not reach that hook until the file has been read, so that read is the usual activation. A mutation is denied once only when it is the first matching call. Steering over the 10,000-character cap arrives [in full, in parts](#over-the-10000-character-cap). `fileMatch` bodies are delivered once per session, again after compaction, and separately to each subagent that touches a matching file. A cloud session does not load plugins installed only on your machine.
+
+### Over the 10,000-character cap
+
+omp has no cap and always gets the full bodies.
+
+Claude Code measures its 10,000-character cap per hook, so `hooks/hooks.json` runs 8 hooks for each event and each prints one part, labelled `[Kiro steering, part 2 of 6]`. Together they carry about 79,000 characters. On a denied mutation, part 1 is the deny reason and the other parts are `additionalContext`. Parts 2 to 8 of `PreToolUse` run only for `Read`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Grep`, `Glob`, and `LSP`.
+
+Grok and Antigravity read one text per event, clipped at 10,000 characters. When steering bodies do not fit there, the hook sends an outline instead of cutting the text: the path, size, and headings of each file, then the first sentence of every item under a heading that announces rules (`MUST`, `NEVER`, "rule", "principle", "invariant", "forbidden", "don't"), and an instruction to read each file in full. The rest reaches the model only if it opens the files. The `fileMatch`, `auto`, and `manual` index is always kept. To get a rule into the outline, put it under such a heading and lead with the rule itself. Claude Code gets the same outline for steering that needs more than 8 parts, and for other tools that pass a path, such as MCP file tools.
 
 ### Antigravity
 
@@ -245,7 +253,8 @@ Targets are read from `path` / `paths` (omp), `target_file` / `file_path` /
 `edit` patch, and from `*** Update File:` envelopes in apply_patch mode.
 
 A pattern without a `/` also matches by basename, so `"*.tsx"` covers
-`src/Button.tsx`.
+`src/Button.tsx`. One string may hold several patterns separated by commas:
+`"cmd/**/*.go,internal/**/*.go"`.
 
 ### Manual inclusion
 
@@ -305,7 +314,7 @@ The path must remain inside the workspace. Each referenced file is limited to
   best-effort on Grok 1.0.30 even after the hook runs; see [Grok Build](#grok-build).
   On 1.0.30, plugin-bundled `hooks.json` is discovered but not dispatched — run
   `./hooks/install-user-hook.sh` so `fileMatch` deny can fire.
-- Claude Code hooks require bun on PATH. `Edit`, `Write`, and `NotebookEdit` are blocked by Claude until the file has been read, and that `Read` activates `fileMatch` before the mutation. `additionalContext` is capped at 10,000 characters. A cloud session does not load plugins installed only on your machine.
+- Claude Code hooks require bun on PATH. `Edit`, `Write`, and `NotebookEdit` are blocked by Claude until the file has been read, and that `Read` activates `fileMatch` before the mutation. Subagents get `fileMatch` steering, but not `always` steering. A cloud session does not load plugins installed only on your machine.
 - Workspace steering is always read; omp has no project-trust gate.
 - `auto` relies on the model to compare the request with each `description`, so
   descriptions should be precise and specific.

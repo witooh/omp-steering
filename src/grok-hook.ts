@@ -1,17 +1,28 @@
-import { mkdir, open, readFile, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, open, readlink, rm, stat, symlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   namedSteeringByName,
   renderActivatedRules,
-  renderSteeringFile,
+  renderSteeringFiles,
   renderSteeringPrompt,
+  splitParts,
   toolPaths,
 } from "./render.js";
 import { discoverSteering, matchFileSteering, type SteeringFile } from "./steering.js";
 
 /** Grok, Claude Code, and Antigravity clip injected hook text at 10_000 characters. */
 export const GROK_CONTEXT_CAP = 10_000;
+
+/**
+ * Claude Code measures the cap per hook, so `hooks/hooks.json` runs this many hooks for one event
+ * and each prints its own part of the text.
+ */
+export const HOOK_PARTS = 8;
+
+/** The tools that run every part. Other tools run only part 1, which must then hold everything. */
+export const CLAUDE_FILE_TOOLS = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Grep", "Glob", "LSP"];
 
 const MUTATING_TOOLS: Record<string, true> = {
   search_replace: true,
@@ -30,6 +41,8 @@ const MUTATING_TOOLS: Record<string, true> = {
 export interface GrokHookOptions {
   homeDir?: string;
   pluginData?: string;
+  /** Which part of the text to print, from 1 to `HOOK_PARTS`. Unset on hosts that run one hook per event. */
+  part?: number;
 }
 
 export interface GrokHookOutput {
@@ -43,11 +56,6 @@ export interface GrokHookOutput {
     permissionDecision?: "deny";
     permissionDecisionReason?: string;
   };
-}
-
-interface SessionState {
-  activeFileRules: string[];
-  alwaysDelivered: boolean;
 }
 
 export async function handleGrokHook(
@@ -66,11 +74,14 @@ async function sessionStart(
   event: Record<string, unknown>,
   options: GrokHookOptions,
 ): Promise<GrokHookOutput | undefined> {
-  const { files, errors, workspaceRoot } = await loadSteering(event, options);
-  const prompt = await renderSteeringPrompt(files, workspaceRoot);
-  const body = joinSections(prompt, formatErrors(errors));
-  if (body === "") return undefined;
-  return contextOutput("SessionStart", body);
+  const { files, errors, workspaceRoot, sessionDir } = await loadSteering(event, options);
+  if (options.part === 1) {
+    // A compacted context has lost the path rules. Always steering arrives here, so the first prompt skips it.
+    if (event.source === "compact") await rm(sessionDir, { recursive: true, force: true });
+    await claim(sessionDir, "always", "SessionStart");
+  }
+  const body = await fit((limit) => sessionContext(files, errors, [], workspaceRoot, limit), GROK_CONTEXT_CAP, options);
+  return body === undefined ? undefined : contextOutput("SessionStart", body);
 }
 
 async function preInvocation(
@@ -78,17 +89,13 @@ async function preInvocation(
   options: GrokHookOptions,
 ): Promise<GrokHookOutput | undefined> {
   const { files, errors, workspaceRoot } = await loadSteering(event, options);
-  const sections = [await renderSteeringPrompt(files, workspaceRoot), formatErrors(errors)];
   const named = namedSteeringByName(files);
   const matched = new Map<string, SteeringFile>();
   for (const match of (await latestUserRequest(event, options)).matchAll(/#([A-Za-z0-9][A-Za-z0-9-]*)/g)) {
     const file = named.get(match[1]);
     if (file !== undefined) matched.set(file.absolutePath, file);
   }
-  if (matched.size > 0) {
-    sections.push(...(await Promise.all([...matched.values()].map((file) => renderSteeringFile(file, workspaceRoot)))));
-  }
-  const body = joinSections(...sections);
+  const body = await sessionContext(files, errors, [...matched.values()], workspaceRoot, GROK_CONTEXT_CAP);
   if (body === "") return undefined;
   return {
     injectSteps: [
@@ -106,17 +113,8 @@ async function userPromptSubmit(
   event: Record<string, unknown>,
   options: GrokHookOptions,
 ): Promise<GrokHookOutput | undefined> {
-  const { files, errors, workspaceRoot, sessionId, pluginData } = await loadSteering(event, options);
-  const state = await readState(pluginData, sessionId);
-  const sections: string[] = [];
-
-  if (!state.alwaysDelivered) {
-    const prompt = await renderSteeringPrompt(files, workspaceRoot);
-    if (prompt !== "") sections.push(prompt);
-    sections.push(formatErrors(errors));
-    state.alwaysDelivered = true;
-    await writeState(pluginData, sessionId, state);
-  }
+  const { files, errors, workspaceRoot, sessionDir } = await loadSteering(event, options);
+  const firstPrompt = await claim(sessionDir, "always", String(event.prompt_id ?? randomUUID()));
 
   const named = namedSteeringByName(files);
   const matched = new Map<string, SteeringFile>();
@@ -124,13 +122,50 @@ async function userPromptSubmit(
     const file = named.get(match[1]);
     if (file !== undefined) matched.set(file.absolutePath, file);
   }
-  if (matched.size > 0) {
-    sections.push(...(await Promise.all([...matched.values()].map((file) => renderSteeringFile(file, workspaceRoot)))));
-  }
 
-  const body = joinSections(...sections);
-  if (body === "") return undefined;
-  return contextOutput("UserPromptSubmit", body);
+  const body = await fit(
+    (limit) =>
+      firstPrompt
+        ? sessionContext(files, errors, [...matched.values()], workspaceRoot, limit)
+        : renderSteeringFiles([...matched.values()], workspaceRoot, limit),
+    GROK_CONTEXT_CAP,
+    options,
+  );
+  return body === undefined ? undefined : contextOutput("UserPromptSubmit", body);
+}
+
+/**
+ * What this hook process prints: its part of the full text, or, where the text cannot be split over
+ * the hooks, one text that `render` keeps within the limit.
+ */
+async function fit(
+  render: (limit?: number) => Promise<string>,
+  limit: number,
+  options: GrokHookOptions,
+  everyPartRuns = true,
+): Promise<string | undefined> {
+  const { part } = options;
+  if (part !== undefined && everyPartRuns) {
+    const parts = splitParts(await render(), limit);
+    if (parts.length <= HOOK_PARTS) return parts[part - 1] || undefined;
+  }
+  if (part !== undefined && part > 1) return undefined;
+  return (await render(limit)) || undefined;
+}
+
+/** Always steering, the index, load errors, and the `#name` files of a prompt, together within the limit. */
+async function sessionContext(
+  files: SteeringFile[],
+  errors: string[],
+  named: SteeringFile[],
+  workspaceRoot: string,
+  limit = Number.POSITIVE_INFINITY,
+): Promise<string> {
+  const notes = formatErrors(errors);
+  const room = limit - notes.length - 4;
+  const prompt = await renderSteeringPrompt(files, workspaceRoot);
+  const namedBodies = await renderSteeringFiles(named, workspaceRoot, Math.max(limit / 2, room - prompt.length));
+  return joinSections(await renderSteeringPrompt(files, workspaceRoot, room - namedBodies.length), notes, namedBodies);
 }
 
 async function preToolUse(
@@ -141,51 +176,51 @@ async function preToolUse(
   const paths = toolPaths(input);
   if (paths.length === 0) return undefined;
 
-  const { files, workspaceRoot, sessionId, pluginData } = await loadSteering(event, options);
-  const state = await readState(pluginData, sessionId);
-  const active = new Set(state.activeFileRules);
-
+  const { files, workspaceRoot, sessionDir } = await loadSteering(event, options);
+  const call = String(event.tool_use_id ?? randomUUID());
+  const seen = new Set<string>();
   const newly: SteeringFile[] = [];
   const activatedPaths: string[] = [];
   for (const path of paths) {
-    const inactive = matchFileSteering(files, path, workspaceRoot).filter((file) => !active.has(file.absolutePath));
-    if (inactive.length === 0) continue;
-    activatedPaths.push(path);
-    for (const file of inactive) {
-      if (active.has(file.absolutePath)) continue;
-      active.add(file.absolutePath);
-      newly.push(file);
+    const before = newly.length;
+    for (const file of matchFileSteering(files, path, workspaceRoot)) {
+      if (seen.has(file.absolutePath)) continue;
+      seen.add(file.absolutePath);
+      const key = createHash("sha256").update(file.absolutePath).digest("hex");
+      if (await claim(sessionDir, key, call)) newly.push(file);
     }
+    if (newly.length > before) activatedPaths.push(path);
   }
-  if (activatedPaths.length === 0) return undefined;
-
-  state.activeFileRules = [...active];
-  await writeState(pluginData, sessionId, state);
+  if (newly.length === 0) return undefined;
 
   const target = activatedPaths.join(", ");
-  const content =
-    newly.length > 0
-      ? await renderActivatedRules(newly, workspaceRoot, target)
-      : `Kiro fileMatch steering activated for ${target}.`;
-  const toolName = String(event.toolName ?? event.tool_name ?? "").toLowerCase();
-  if (isAntigravity(event) || MUTATING_TOOLS[toolName] === true) {
-    const retry = isAntigravity(event)
-      ? `Retry this ${toolName} on the next turn.`
-      : "Retry this mutation on the next turn.";
+  const tool = String(event.toolName ?? event.tool_name ?? "");
+  const toolName = tool.toLowerCase();
+  const retry = isAntigravity(event)
+    ? `Retry this ${toolName} on the next turn.`
+    : "Retry this mutation on the next turn.";
+  const content = await fit(
+    (limit) => renderActivatedRules(newly, workspaceRoot, target, limit),
+    GROK_CONTEXT_CAP - retry.length - 2,
+    options,
+    CLAUDE_FILE_TOOLS.includes(tool),
+  );
+  if (content === undefined) return undefined;
+  // Claude Code shows one deny reason per call, so only the first part denies.
+  const denies = isAntigravity(event) || MUTATING_TOOLS[toolName] === true;
+  if (denies && (options.part ?? 1) === 1) {
     const reason = clip(
       `${content}\n\n${retry}`,
       `Kiro fileMatch steering was added for ${target}. Read the matching files under .kiro/steering before retrying.`,
     );
     if (isAntigravity(event)) return { decision: "deny", reason };
-    return {
-      decision: "deny",
-      reason,
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: reason,
-      },
+    const hookSpecificOutput = {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny" as const,
+      permissionDecisionReason: reason,
     };
+    // Grok reads the top-level fields. Claude Code, which runs the hook in parts, rejects them.
+    return options.part === undefined ? { decision: "deny", reason, hookSpecificOutput } : { hookSpecificOutput };
   }
 
   return contextOutput("PreToolUse", content);
@@ -292,9 +327,11 @@ function workspaceOf(event: Record<string, unknown>): string {
   return process.env.GROK_WORKSPACE_ROOT ?? process.cwd();
 }
 
+/** A subagent has its own context, so it counts as its own session. */
 function sessionOf(event: Record<string, unknown>): string {
+  const agent = typeof event.agent_id === "string" ? `-${event.agent_id}` : "";
   for (const key of ["sessionId", "session_id", "conversationId"]) {
-    if (typeof event[key] === "string" && event[key] !== "") return event[key] as string;
+    if (typeof event[key] === "string" && event[key] !== "") return `${event[key]}${agent}`;
   }
   return process.env.GROK_SESSION_ID ?? "unknown";
 }
@@ -305,43 +342,35 @@ async function loadSteering(event: Record<string, unknown>, options: GrokHookOpt
     homeDir: options.homeDir ?? homedir(),
     workspaceRoot,
   });
+  const pluginData =
+    options.pluginData ??
+    process.env.CLAUDE_PLUGIN_DATA ??
+    process.env.GROK_PLUGIN_DATA ??
+    (isAntigravity(event)
+      ? join(options.homeDir ?? homedir(), ".gemini", "antigravity-cli", "plugin-data", "omp-steering")
+      : join(homedir(), ".grok", "plugin-data", "omp-steering"));
   return {
     files: result.files,
     errors: result.errors,
     workspaceRoot,
-    sessionId: sessionOf(event),
-    pluginData:
-      options.pluginData ??
-      process.env.CLAUDE_PLUGIN_DATA ??
-      process.env.GROK_PLUGIN_DATA ??
-      (isAntigravity(event)
-        ? join(options.homeDir ?? homedir(), ".gemini", "antigravity-cli", "plugin-data", "omp-steering")
-        : join(homedir(), ".grok", "plugin-data", "omp-steering")),
+    sessionDir: join(pluginData, "sessions", sessionOf(event)),
   };
 }
 
-function statePath(pluginData: string, sessionId: string): string {
-  return join(pluginData, "sessions", `${sessionId}.json`);
-}
-
-async function readState(pluginData: string, sessionId: string): Promise<SessionState> {
+/**
+ * Marks `key` as delivered by `owner`, once per session. The link is created atomically and never
+ * changes, so all hook processes of one event get the same answer, also when events overlap.
+ */
+async function claim(sessionDir: string, key: string, owner: string): Promise<boolean> {
+  const path = join(sessionDir, key);
+  await mkdir(sessionDir, { recursive: true });
   try {
-    const parsed = JSON.parse(await readFile(statePath(pluginData, sessionId), "utf8")) as SessionState;
-    return {
-      activeFileRules: Array.isArray(parsed.activeFileRules)
-        ? parsed.activeFileRules.filter((item) => typeof item === "string")
-        : [],
-      alwaysDelivered: parsed.alwaysDelivered === true,
-    };
-  } catch {
-    return { activeFileRules: [], alwaysDelivered: false };
+    await symlink(owner, path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return (await readlink(path)) === owner;
   }
-}
-
-async function writeState(pluginData: string, sessionId: string, state: SessionState): Promise<void> {
-  const path = statePath(pluginData, sessionId);
-  await mkdir(join(pluginData, "sessions"), { recursive: true });
-  await writeFile(path, `${JSON.stringify(state)}\n`);
 }
 
 function formatErrors(errors: string[]): string {
@@ -355,12 +384,13 @@ function joinSections(...sections: string[]): string {
 
 if (import.meta.main) {
   const event = JSON.parse(await Bun.stdin.text()) as Record<string, unknown>;
+  const part = process.argv[2] === undefined ? undefined : Number(process.argv[2]);
   if (process.env.AGY_HOOK_EVENT) {
     if (event.hookEventName === undefined && event.hook_event_name === undefined) {
       event.hookEventName = process.env.AGY_HOOK_EVENT;
     }
     event.agy = true;
   }
-  const result = await handleGrokHook(event);
+  const result = await handleGrokHook(event, { part });
   if (result !== undefined) process.stdout.write(`${JSON.stringify(result)}\n`);
 }

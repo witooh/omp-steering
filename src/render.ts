@@ -25,20 +25,25 @@ const PATH_FIELDS = [
   "SearchPath",
 ];
 
-export async function renderSteeringPrompt(files: SteeringFile[], workspaceRoot: string): Promise<string> {
+/** Headings that announce rules, e.g. "Working principles (MUST)", "Dependency rule", "Forbidden patterns". */
+const RULE_HEADING = /\b(?:must|never|rules?|principles?|invariants?|forbidden|don['’]?ts?)\b/i;
+const ITEM_START = /^\s*(?:[-*+]|\d+[.)])\s|^\||^(?:MUST|NEVER)\b/;
+/** An optional list marker, then text up to the first sentence end. "e.g." and "./..." do not end a sentence. */
+const FIRST_SENTENCE = /^(?:\s*(?:[-*+]|\d+[.)])\s+)?.*?(?<!\.|\b(?:e\.g|i\.e|incl|etc|vs))[.!?](?:\*\*)?(?=\s|$)/;
+
+/** `limit` is the most characters the result may use; over it, always files are sent as an outline. */
+export async function renderSteeringPrompt(
+  files: SteeringFile[],
+  workspaceRoot: string,
+  limit = Number.POSITIVE_INFINITY,
+): Promise<string> {
   if (files.length === 0) return "";
 
-  const sections = [
+  const head = [
     "## Kiro Steering",
     "These instructions come from Kiro steering files. Workspace steering has priority over conflicting global steering.",
   ];
-  const alwaysFiles = files.filter((file) => file.inclusion === "always");
-  if (alwaysFiles.length > 0) {
-    sections.push(
-      "### Always included",
-      ...(await Promise.all(alwaysFiles.map((file) => renderSteeringFile(file, workspaceRoot)))),
-    );
-  }
+  const sections: string[] = [];
 
   const fileMatchFiles = files.filter((file) => file.inclusion === "fileMatch");
   if (fileMatchFiles.length > 0) {
@@ -69,7 +74,84 @@ export async function renderSteeringPrompt(files: SteeringFile[], workspaceRoot:
     );
   }
 
-  return sections.join("\n\n");
+  const alwaysFiles = files.filter((file) => file.inclusion === "always");
+  if (alwaysFiles.length > 0) {
+    head.push("### Always included");
+    const room = limit - [...head, "", ...sections].join("\n\n").length;
+    head.push(await renderSteeringFiles(alwaysFiles, workspaceRoot, room));
+  }
+
+  return [...head, ...sections].join("\n\n");
+}
+
+/** Full bodies when they fit in `limit` characters, otherwise an outline that points at the files. */
+export async function renderSteeringFiles(
+  files: SteeringFile[],
+  workspaceRoot: string,
+  limit = Number.POSITIVE_INFINITY,
+): Promise<string> {
+  const rendered = await Promise.all(files.map((file) => renderSteeringFile(file, workspaceRoot)));
+  const full = rendered.join("\n\n");
+  return full.length <= limit ? full : renderSteeringOutline(files, limit);
+}
+
+function renderSteeringOutline(files: SteeringFile[], limit: number): string {
+  const parsed = files.map((file) => ({ file, sections: sectionsOf(file.body) }));
+  let outline = [
+    "These steering files apply here but are too long for this message, so it has only their headings and the first sentence of each rule. Read each file in full before you change or review files here.",
+    ...parsed.map(({ file, sections }) => {
+      const headings = sections.filter((section) => section.level === 1 || section.level === 2);
+      const list = headings.map((section) => section.heading).join(" · ");
+      return `- ${file.absolutePath} (${file.body.length} characters)${list === "" ? "" : `: ${list}`}`;
+    }),
+  ].join("\n");
+
+  const notice = "\n\nMore rules did not fit. Read them in the files above.";
+  for (const { file, sections } of parsed) {
+    for (const section of sections) {
+      if (!RULE_HEADING.test(section.heading)) continue;
+      let prefix = `\n\n${file.displayPath}, ${section.heading}:\n`;
+      for (const item of ruleItems(section.lines)) {
+        if (outline.length + prefix.length + item.length + notice.length > limit) return outline + notice;
+        outline += prefix + item;
+        prefix = "\n";
+      }
+    }
+  }
+  return outline;
+}
+
+/** Markdown sections without their fenced code blocks. */
+function sectionsOf(body: string): Array<{ heading: string; level: number; lines: string[] }> {
+  const sections = [{ heading: "", level: 0, lines: [] as string[] }];
+  let fenced = false;
+  for (const line of body.split(/\r?\n/)) {
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
+    const heading = /^(#{1,6})\s+(.+?)\s*$/.exec(line);
+    if (heading) sections.push({ heading: heading[2], level: heading[1].length, lines: [] });
+    else sections[sections.length - 1].lines.push(line);
+  }
+  return sections;
+}
+
+/** List items, table rows, and paragraphs, each cut to its first sentence. Table rows stay whole. */
+function ruleItems(lines: string[]): string[] {
+  const items: string[] = [];
+  let open = false;
+  for (const line of lines) {
+    if (line.trim() === "") {
+      open = false;
+      continue;
+    }
+    if (open && !ITEM_START.test(line)) items[items.length - 1] += ` ${line.trim()}`;
+    else items.push(line.trimEnd());
+    open = !line.startsWith("|");
+  }
+  return items.map((item) => (item.startsWith("|") ? item : (FIRST_SENTENCE.exec(item)?.[0] ?? item)));
 }
 
 export async function renderSteeringFile(file: SteeringFile, workspaceRoot: string): Promise<string> {
@@ -81,9 +163,26 @@ export async function renderActivatedRules(
   files: SteeringFile[],
   workspaceRoot: string,
   targetPath: string,
+  limit = Number.POSITIVE_INFINITY,
 ): Promise<string> {
-  const rendered = await Promise.all(files.map((file) => renderSteeringFile(file, workspaceRoot)));
-  return `Kiro fileMatch steering activated for ${targetPath}:\n\n${rendered.join("\n\n")}`;
+  const intro = `Kiro fileMatch steering activated for ${targetPath}:\n\n`;
+  return intro + (await renderSteeringFiles(files, workspaceRoot, limit - intro.length));
+}
+
+/** Splits text at line ends into labelled parts of at most `limit` characters. Text that fits stays as it is. */
+export function splitParts(text: string, limit: number): string[] {
+  if (text.length <= limit) return [text];
+  const room = limit - 40;
+  const bodies: string[] = [];
+  let rest = text;
+  while (rest.length > room) {
+    const lineEnd = rest.lastIndexOf("\n", room);
+    const end = lineEnd > 0 ? lineEnd : room;
+    bodies.push(rest.slice(0, end));
+    rest = rest.slice(lineEnd > 0 ? end + 1 : end);
+  }
+  bodies.push(rest);
+  return bodies.map((body, i) => `[Kiro steering, part ${i + 1} of ${bodies.length}]\n${body}`);
 }
 
 export function namedSteeringByName(files: SteeringFile[]): Map<string, SteeringFile> {
