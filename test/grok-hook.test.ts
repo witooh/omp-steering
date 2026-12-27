@@ -177,7 +177,8 @@ describe("handleGrokHook", () => {
     );
     expect(deny?.decision).toBe("deny");
     expect(deny?.reason?.length).toBeLessThanOrEqual(GROK_CONTEXT_CAP);
-    expect(deny?.reason).toContain("Read the matching files");
+    expect(deny?.reason).toContain("Read each file in full");
+    expect(deny?.reason).toContain(`${join(workspace, ".kiro/steering/react.md")} (10050 characters)\n`);
     expect(deny?.reason).not.toContain("RRRR");
   });
 
@@ -195,6 +196,141 @@ describe("handleGrokHook", () => {
       { homeDir: home, pluginData },
     );
     expect(result?.additionalContext).toContain("unsupported inclusion mode: sometimes");
+  });
+});
+
+describe("steering over the context cap", () => {
+  const filler = "Background prose that is not a rule. ".repeat(400);
+  const longGuide = [
+    "# Project Structure",
+    "Intro prose.",
+    "## Layout",
+    filler,
+    "```text",
+    "## not a heading",
+    "```",
+    "## The invariants (MUST)",
+    "- **Imports point inward only** (e.g. `delivery` to `usecase`, incl. tests), at every",
+    "  layer. The rest of this item is detail.",
+    "- Never hand-edit generated code. More detail.",
+    "MUST ask before guessing. More detail.",
+    "MUST verify before done. More detail.",
+    "| Forbidden | Use instead |",
+    "|---|---|",
+    "| `panic` | return an error |",
+    "```go",
+    "codeSample()",
+    "```",
+    "## Steering index",
+    "Last section.",
+  ].join("\n");
+
+  async function longWorkspace(): Promise<{ home: string; workspace: string; pluginData: string }> {
+    const fixture = await fixtureWorkspace();
+    await writeFile(join(fixture.workspace, ".kiro/steering/structure.md"), longGuide);
+    await writeFile(
+      join(fixture.workspace, ".kiro/steering/usecase.md"),
+      `---\ninclusion: fileMatch\nfileMatchPattern: "**/*.go"\n---\n${longGuide}`,
+    );
+    return fixture;
+  }
+
+  function expectOutline(text: string | undefined, path: string): void {
+    expect(text?.length).toBeLessThanOrEqual(GROK_CONTEXT_CAP);
+    expect(text).not.toContain("[truncated]");
+    expect(text).not.toContain("Background prose");
+    expect(text).toContain(path);
+    expect(text).toContain("Layout · The invariants (MUST) · Steering index");
+    expect(text).not.toContain("not a heading");
+    expect(text).toContain(
+      "- **Imports point inward only** (e.g. `delivery` to `usecase`, incl. tests), at every layer.",
+    );
+    expect(text).toContain("- Never hand-edit generated code.");
+    expect(text).toContain("MUST ask before guessing.\nMUST verify before done.");
+    expect(text).toContain("| `panic` | return an error |");
+    expect(text).not.toContain("More detail");
+    expect(text).not.toContain("codeSample");
+  }
+
+  it("sends an outline, the rule sections, and the steering index on SessionStart", async () => {
+    const { home, workspace, pluginData } = await longWorkspace();
+    const result = await handleGrokHook(
+      { hook_event_name: "SessionStart", cwd: workspace, sessionId: "o1" },
+      { homeDir: home, pluginData },
+    );
+    expectOutline(result?.additionalContext, join(workspace, ".kiro/steering/structure.md"));
+    expect(result?.additionalContext).toContain("Read each file in full");
+    expect(result?.additionalContext).toContain('usecase.md → "**/*.go"');
+    expect(result?.additionalContext).toContain("api-design: Use when designing APIs");
+  });
+
+  it("keeps a #name body whole next to the outline on the first prompt", async () => {
+    const { home, workspace, pluginData } = await longWorkspace();
+    const result = await handleGrokHook(
+      { hook_event_name: "UserPromptSubmit", cwd: workspace, sessionId: "o2", prompt: "Use #review" },
+      { homeDir: home, pluginData },
+    );
+    expectOutline(result?.additionalContext, join(workspace, ".kiro/steering/structure.md"));
+    expect(result?.additionalContext).toContain("Review body");
+  });
+
+  it("sends the outline of a long fileMatch guide on a matching read", async () => {
+    const { home, workspace, pluginData } = await longWorkspace();
+    const result = await handleGrokHook(
+      {
+        hook_event_name: "PreToolUse",
+        cwd: workspace,
+        sessionId: "o3",
+        tool_name: "Read",
+        tool_input: { file_path: "internal/exec.go" },
+      },
+      { homeDir: home, pluginData },
+    );
+    expectOutline(result?.additionalContext, join(workspace, ".kiro/steering/usecase.md"));
+  });
+
+  it("sends the outline of a long fileMatch guide in a deny reason", async () => {
+    const { home, workspace, pluginData } = await longWorkspace();
+    const result = await handleGrokHook(
+      {
+        hook_event_name: "PreToolUse",
+        cwd: workspace,
+        sessionId: "o4",
+        tool_name: "Write",
+        tool_input: { file_path: "internal/exec.go" },
+      },
+      { homeDir: home, pluginData },
+    );
+    expect(result?.decision).toBe("deny");
+    expectOutline(result?.reason, join(workspace, ".kiro/steering/usecase.md"));
+    expect(result?.reason).toContain("Retry this mutation");
+  });
+
+  it("sends the outline on Antigravity PreInvocation", async () => {
+    const { home, workspace, pluginData } = await longWorkspace();
+    const result = await handleGrokHook(
+      { hookEventName: "PreInvocation", workspacePaths: [workspace], conversationId: "o5" },
+      { homeDir: home, pluginData },
+    );
+    expectOutline(result?.injectSteps?.[0].ephemeralMessage, join(workspace, ".kiro/steering/structure.md"));
+  });
+
+  it("drops whole rules, never part of one, when the rules alone exceed the cap", async () => {
+    const { home, workspace, pluginData } = await fixtureWorkspace();
+    const rules = Array.from({ length: 200 }, (_, i) => `- Rule ${i} ${"x".repeat(100)} end${i}.`);
+    await writeFile(join(workspace, ".kiro/steering/rules.md"), ["## Rules", ...rules].join("\n"));
+    const result = await handleGrokHook(
+      { hook_event_name: "SessionStart", cwd: workspace, sessionId: "o6" },
+      { homeDir: home, pluginData },
+    );
+    const text = result?.additionalContext ?? "";
+    expect(text.length).toBeLessThanOrEqual(GROK_CONTEXT_CAP);
+    expect(text).toContain("end0.");
+    expect(text).toContain("More rules did not fit");
+    expect(text).toContain('react.md → "**/*.tsx"');
+    for (const line of text.split("\n").filter((item) => item.startsWith("- Rule "))) {
+      expect(line).toMatch(/ end\d+\.$/);
+    }
   });
 });
 

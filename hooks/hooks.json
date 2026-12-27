@@ -5,7 +5,42 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\"",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 1",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 2",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 3",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 4",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 5",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 6",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 7",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 8",
             "timeout": 15
           }
         ]
@@ -16,7 +51,42 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\"",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 1",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 2",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 3",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 4",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 5",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 6",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 7",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 8",
             "timeout": 10
           }
         ]
@@ -27,7 +97,47 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\"",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 1",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob|LSP",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 2",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 3",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 4",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 5",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 6",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 7",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/run.sh\" 8",
             "timeout": 10
           }
         ]

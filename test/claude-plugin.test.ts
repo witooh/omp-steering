@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleGrokHook } from "../src/grok-hook.js";
@@ -92,7 +92,7 @@ describe("Claude plugin package", () => {
       hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> };
     };
     const command = hooks.hooks.SessionStart[0]?.hooks[0]?.command;
-    const pluginRootCommand = 'bash "' + "$" + "{GROK_PLUGIN_ROOT:-" + "$" + '{CLAUDE_PLUGIN_ROOT}}/hooks/run.sh"';
+    const pluginRootCommand = 'bash "' + "$" + "{GROK_PLUGIN_ROOT:-" + "$" + '{CLAUDE_PLUGIN_ROOT}}/hooks/run.sh" 1';
     expect(command).toBe(pluginRootCommand);
 
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CLAUDE_PLUGIN_ROOT: root };
@@ -173,10 +173,7 @@ describe("Claude hook events", () => {
         { hook_event_name: "UserPromptSubmit", cwd: workspace, session_id: "claude-state", prompt: "hi" },
         { homeDir: home },
       );
-      const state = JSON.parse(await readFile(join(pluginData, "sessions", "claude-state.json"), "utf8")) as {
-        alwaysDelivered: boolean;
-      };
-      expect(state.alwaysDelivered).toBe(true);
+      expect(await readdir(join(pluginData, "sessions", "claude-state"))).toEqual(["always"]);
     } finally {
       if (previousClaude === undefined) delete process.env.CLAUDE_PLUGIN_DATA;
       else process.env.CLAUDE_PLUGIN_DATA = previousClaude;
@@ -323,7 +320,7 @@ describe("Claude hook command", () => {
     expect(named.code, named.stderr).toBe(0);
     const expanded = JSON.parse(named.stdout) as { additionalContext?: string };
     expect(expanded.additionalContext).toContain("Review body");
-    expect(expanded.additionalContext).toContain("Global body");
+    expect(expanded.additionalContext).not.toContain("Global body");
 
     const again = await runCommand(
       hook,

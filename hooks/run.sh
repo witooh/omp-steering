@@ -7,8 +7,16 @@ if [ -z "$ROOT" ]; then
   ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 fi
 
+# hooks.json runs one hook per part of the text. Grok reads a single one, so there part 1 sends it all.
+if [ -n "${GROK_PLUGIN_ROOT:-}" ] && [ -n "${1:-}" ]; then
+  if [ "$1" != 1 ]; then exit 0; fi
+  shift
+fi
+PART="${1:-1}"
+
 unavailable() {
   local message="$1"
+  if [ "$PART" != 1 ]; then exit 0; fi
   if [ -n "${AGY_HOOK_EVENT:-}" ]; then
     if [ "$AGY_HOOK_EVENT" = "PreToolUse" ]; then
       printf '%s\n' "{\"decision\":\"allow\",\"reason\":\"${message}\"}"
@@ -45,4 +53,4 @@ if [ -z "$BUN" ]; then
   unavailable "omp-steering: bun is required on PATH to load Kiro steering files."
 fi
 
-exec "$BUN" "$HOOK"
+exec "$BUN" "$HOOK" "$@"

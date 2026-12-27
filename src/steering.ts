@@ -168,12 +168,14 @@ function splitFrontmatter(source: string): { frontmatter: Record<string, unknown
   };
 }
 
+/** One string may hold several patterns separated by commas. A comma inside `{a,b}` belongs to its pattern. */
 function parsePatterns(value: unknown): string[] {
-  if (typeof value === "string" && value.trim() !== "") return [value];
-  if (Array.isArray(value) && value.every((item) => typeof item === "string" && item.trim() !== "")) {
-    return value;
-  }
-  return [];
+  const values = Array.isArray(value) ? value : [value];
+  if (!values.every((item) => typeof item === "string" && item.trim() !== "")) return [];
+  return values
+    .flatMap((item: string) => item.split(/,(?![^{}]*\})/))
+    .map((pattern) => pattern.trim())
+    .filter((pattern) => pattern !== "");
 }
 
 async function findMarkdownFiles(directory: string, prefix = ""): Promise<string[]> {

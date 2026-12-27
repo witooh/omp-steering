@@ -109,6 +109,22 @@ describe("matchFileSteering", () => {
     expect(matchFileSteering([steering], "/outside/Button.tsx", "/workspace")).toEqual([]);
   });
 
+  it("splits comma-separated patterns outside braces", () => {
+    const files = ["string", "array"].map((name) =>
+      parseSteering(
+        `---\ninclusion: fileMatch\nfileMatchPattern: ${
+          name === "string" ? '"cmd/**/*.go, internal/**/*.{ts,tsx}"' : '["cmd/**/*.go,internal/**/*.{ts,tsx}"]'
+        }\n---\nBody`,
+        { absolutePath: `/r/.kiro/steering/${name}.md`, displayPath: `${name}.md`, scope: "workspace" },
+      ),
+    );
+    for (const file of files) expect(file.patterns).toEqual(["cmd/**/*.go", "internal/**/*.{ts,tsx}"]);
+    for (const path of ["cmd/api/main.go", "internal/a/b.ts", "internal/a/b.tsx"]) {
+      expect(matchFileSteering(files, path, "/r")).toHaveLength(2);
+    }
+    expect(matchFileSteering(files, "pkg/a.go", "/r")).toEqual([]);
+  });
+
   it("honours directory-scoped patterns", () => {
     const steering = parseSteering('---\ninclusion: fileMatch\nfileMatchPattern: "src/api/**/*.ts"\n---\nAPI rules', {
       absolutePath: "/workspace/.kiro/steering/api.md",
